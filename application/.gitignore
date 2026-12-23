@@ -1,0 +1,25 @@
+relay/allowlist.json
+relay/target
+relay/bin/
+relay/relay
+relay/.env
+.sightline_data/
+node/target
+node/allowlist.json
+node/bin/
+node/.env
+node/cmd/sightline/node_config.hujson
+rust-node/
+rust-relay/
+app-old/
+
+# Environment files
+.env
+
+# Database files
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+node/sightline

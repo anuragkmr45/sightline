@@ -1,0 +1,21 @@
+{
+  "services": [
+    {
+      "id": "rtsp-camera",
+      "type": "rtsp",
+      "addr": "192.0.2.10",
+      "port": 554,
+      "path": "/stream2",
+      "auth": {
+        "type": "username_and_password",
+        "username": "operator"
+      }
+    },
+    {
+      "id": "http-dashboard",
+      "type": "http",
+      "addr": "localhost",
+      "port": 8020
+    }
+  ]
+}
