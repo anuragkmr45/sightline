@@ -1,6 +1,6 @@
 # Sightline Architecture Reference
 
-> AI-powered real-time video surveillance platform for workplace safety monitoring.
+> **Historical reference.** This document preserves earlier design and configuration details. For the current execution paths, interfaces, measured behavior and deployment requirements, start with the [system guide](docs/architecture/system.md), [relay route map](application/relay/README.md), [verification report](docs/benchmarks/README.md) and [deployment guide](DOCKER_COMPOSE_GUIDE.md).
 
 ---
 
@@ -1527,4 +1527,3 @@ Core streaming component used in BirdEye grid and fullscreen overlay.
 | `application/demo.sh`             | RTSP demo stream launcher                                |
 
 ---
-

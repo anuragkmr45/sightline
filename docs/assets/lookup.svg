@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="320" viewBox="0 0 1000 320" role="img" aria-labelledby="title desc">
+<title id="title">Time to retrieve the latest 20 sighting IDs</title>
+<desc id="desc">The same ordered IDs took 1136.708 microseconds with a forced scan and 30.292 with the existing index. Linear scale, lower is better. The plot uses the median of three run medians.</desc>
+<defs>
+<linearGradient id="scan"><stop stop-color="#8170e9"/><stop offset="1" stop-color="#b6a7ff"/></linearGradient>
+<linearGradient id="ix"><stop stop-color="#1fb5d0"/><stop offset="1" stop-color="#5df5ff"/></linearGradient>
+</defs>
+<rect x="1" y="1" width="998" height="318" rx="21" fill="#091424" stroke="#2e425c" stroke-width="2"/>
+<g font-family="Arial, Helvetica, sans-serif" fill="#f5f8ff">
+<text x="36" y="49" font-size="28" font-weight="bold">Latest 20 sightings</text>
+<text x="962" y="48" fill="#b3c5dd" font-size="19" text-anchor="end">ID lookup  /  median time in µs</text>
+<g stroke="#304057" stroke-dasharray="4 5">
+<path d="M210 82V230 M360 82V230 M510 82V230 M660 82V230 M810 82V230"/>
+</g>
+<g font-size="22">
+<text x="36" y="128">Forced scan</text><text x="36" y="204">Indexed</text>
+<rect x="210" y="99" width="568.354" height="39" rx="5" fill="url(#scan)"/>
+<rect x="210" y="175" width="15.146" height="39" rx="4" fill="url(#ix)"/>
+<text x="962" y="128" font-size="27" font-weight="bold" text-anchor="end" fill="#cdbfff">1,136.7</text>
+<text x="962" y="204" font-size="27" font-weight="bold" text-anchor="end" fill="#60efff">30.3</text>
+</g>
+<g font-size="18" text-anchor="middle" fill="#b5c8e1"><text x="210" y="252">0</text><text x="360" y="252">300</text><text x="510" y="252">600</text><text x="660" y="252">900</text><text x="810" y="252">1,200</text></g>
+<text x="36" y="296" font-size="19" fill="#bbcae0">20,000 synthetic sightings   /   3 databases   /   100 timed reads per path per database</text>
+</g></svg>

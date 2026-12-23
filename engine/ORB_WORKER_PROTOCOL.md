@@ -1,5 +1,7 @@
 # ORB Worker Protocol
 
+> **Protocol background.** The examples include older resource and environment conventions. Use the [engine setup](README.md), [dispatcher](index.ts) and [resource directory logic](appdir.ts) for the current implementation.
+
 ## Overview
 
 The ORB Worker Protocol defines the communication layer between the Sightline engine and distributed Python worker processes. It enables job distribution, batch processing, resource sharing, and result delivery over WebSocket with CBOR-X serialization.
@@ -702,7 +704,7 @@ Engine distributes jobs across all connected workers of same type using round-ro
 
 ### Environment Variables (Worker)
 
-```bash
+```text
 # Required
 WORKER_TYPE=<string>              # Worker type identifier
 WORKER_SECRET=<string>            # Must match engine's WORKER_SECRET env var
@@ -719,7 +721,7 @@ CUDA_VISIBLE_DEVICES=<int>
 
 ### Environment Variables (Engine)
 
-```bash
+```text
 # WebSocket server
 SERVER_HOST=localhost             # Default: localhost
 SERVER_PORT=5000                  # Default: 5000

@@ -1,5 +1,7 @@
 # Federated Workers
 
+> **Protocol background.** For the current adapter, pool behavior and service boundaries, see the [frame sequence](../../docs/architecture/system.md#2-from-a-frame-to-an-incident) and [worker registry](../relay/cv/worker_registry.go).
+
 ## Overview
 
 Sightline uses a federated worker model for AI vision processing. Camera events are broadcast to workers with matching agent assignments, which process frames according to agent instructions and emit back events (summaries, detections, alerts, etc.) that are stored and searchable.
@@ -139,7 +141,7 @@ Frame batch events now include the `agents` array containing instructions for ea
   "created_at": "2026-01-10T12:00:00Z",
   "data": {
     "service_id": "cam-uuid",
-    "frames": ["uuid-1", "uuid-2", ..., "uuid-10"],
+    "frames": ["uuid-1", "uuid-2", "uuid-3", "uuid-4", "uuid-5", "uuid-6", "uuid-7", "uuid-8", "uuid-9", "uuid-10"],
     "metadata": {
       "duration_seconds": 50.5,
       "start_time": 0.0,
@@ -202,7 +204,8 @@ Workers emit events back to the relay via the existing WebSocket connection usin
 {
   "type": "event",
   "data": {
-    // your event data
+    "agent_id": "agent-123",
+    "data": {"summary": "A visitor entered the receiving bay."}
   }
 }
 ```
@@ -264,17 +267,14 @@ Workers emit structured agent results back to the relay. Each result corresponds
 **Optional fields:**
 - `metadata` (object): Contains `inference_time_seconds` (float) and `created_at` (ISO 8601 timestamp)
 
-**Examples of different result types:**
+Each object below represents a separate result.
 
 ```json
-// Answer result (vision analysis)
-{"agent_id": "...", "data": {"answer": "..."}, "metadata": {"created_at": "..."}}
-
-// Summary result (batch processing)
-{"agent_id": "...", "data": {"summary": "..."}, "metadata": {"created_at": "..."}}
-
-// Alert result (detection)
-{"agent_id": "...", "data": {"alert": "Motion detected"}, "metadata": {"created_at": "..."}}
+[
+  {"agent_id": "...", "data": {"answer": "..."}, "metadata": {"created_at": "..."}},
+  {"agent_id": "...", "data": {"summary": "..."}, "metadata": {"created_at": "..."}},
+  {"agent_id": "...", "data": {"alert": "Motion detected"}, "metadata": {"created_at": "..."}}
+]
 ```
 
 ## Worker Lifecycle

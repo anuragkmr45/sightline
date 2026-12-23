@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="436" viewBox="0 0 1080 436" role="img" aria-labelledby="title desc">
+<title id="title">How Sightline turns one camera feed into a live view and reviewable events</title>
+<desc id="desc">A Go node carries camera data over a WebSocket to a Go relay. The relay serves a live WebRTC view. Separately, sampled JPEG frames pass through the adapter, Bun engine, and Python workers. Qualifying results return to the relay for event and snapshot storage.</desc>
+<defs>
+<linearGradient id="panel" x2=".95" y2="1"><stop stop-color="#0c192e"/><stop offset="1" stop-color="#060c18"/></linearGradient>
+<linearGradient id="metal" x2=".3" y2="1"><stop stop-color="#eff7ff"/><stop offset=".95" stop-color="#80abc8"/></linearGradient>
+<radialGradient id="glow"><stop stop-color="#00d4ff" stop-opacity=".18"/><stop offset="1" stop-color="#00d4ff" stop-opacity="0"/></radialGradient>
+<pattern id="dot" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="1" fill="#293c57"/></pattern>
+<marker id="cyan" orient="auto" markerWidth="7" markerHeight="7" refX="6" refY="3.5"><path d="M0 0L7 3.5L0 7Z" fill="#4added"/></marker>
+<marker id="violet" orient="auto" markerWidth="7" markerHeight="7" refX="6" refY="3.5"><path d="M0 0L7 3.5L0 7Z" fill="#b199ff"/></marker>
+</defs>
+<rect x="1" y="1" width="1078" height="434" rx="23" fill="url(#panel)" stroke="#283c57" stroke-width="2"/>
+<rect x="12" y="12" width="1056" height="412" rx="19" fill="url(#dot)" opacity=".72"/>
+<g font-family="Arial,Helvetica,sans-serif" fill="#f1f6ff">
+<g fill="none" stroke-width="3" stroke-linecap="round">
+<path d="M183 212H356" stroke="#4added" marker-end="url(#cyan)"/>
+<path d="M465 212H529Q552 212 552 189V122Q552 105 571 105H603" stroke="#4added" marker-end="url(#cyan)"/>
+<path d="M529 212Q552 212 552 235V302Q552 319 571 319H603" stroke="#b199ff" marker-end="url(#violet)"/>
+</g>
+<circle cx="411" cy="212" r="133" fill="url(#glow)"/>
+<g transform="translate(111 199) rotate(17)">
+<path d="M-11 24V57L-42 77" stroke="#89abc9" stroke-width="12" stroke-linejoin="round" fill="none"/>
+<path d="M-66 68H-19" stroke="#d3eafa" stroke-width="11" stroke-linecap="round"/>
+<rect x="-65" y="-33" width="111" height="67" rx="18" fill="url(#metal)"/>
+<path d="M-73 -39H74L53 -22H-64Z" fill="#e5f7ff"/>
+<ellipse cx="44" cy="0" rx="22" ry="33" fill="#193653" stroke="#b8eaff" stroke-width="3"/>
+<ellipse cx="46" cy="0" rx="12" ry="20" fill="#0e1729" stroke="#00d4ff" stroke-width="3"/>
+<ellipse cx="48" cy="-4" rx="4" ry="7" fill="#8aefff"/>
+<path d="M-47 10H-28" stroke="#1d4564" stroke-width="4" stroke-linecap="round"/>
+</g>
+<g text-anchor="middle">
+<text x="108" y="320" font-size="25" font-weight="bold">Camera</text>
+<text x="108" y="349" font-size="20" fill="#b5cbe4">RTSP via Go node</text>
+<text x="266" y="182" font-size="19" fill="#70eaff">WebSocket</text>
+<rect x="360" y="161" width="102" height="102" rx="29" fill="#0d1831" stroke="#00d4ff" stroke-width="2"/>
+<circle cx="411" cy="212" r="37" stroke="#9474ff" stroke-width="2" fill="none"/>
+<circle cx="411" cy="212" r="25" stroke="#00d4ff" stroke-width="4" stroke-dasharray="5 4" fill="none"/>
+<circle cx="411" cy="212" r="12" fill="#c6ecff"/>
+<text x="411" y="319" font-size="25" font-weight="bold">Go relay</text>
+<text x="411" y="348" font-size="20" fill="#b5cbe4">Routes by camera</text>
+</g>
+<g transform="translate(617 30)">
+<rect width="431" height="152" rx="18" fill="#0c2234" stroke="#23617c" stroke-width="2"/>
+<rect x="26" y="39" width="79" height="57" rx="8" fill="#0b1627" stroke="#4added" stroke-width="3"/>
+<path d="M66 96V112M47 112H85" stroke="#4added" stroke-width="4" stroke-linecap="round"/>
+<path d="M58 54L80 68L58 82Z" fill="#4added"/>
+<text x="129" y="53" font-weight="bold" font-size="27" fill="#67ecff">Live view</text>
+<text x="129" y="88" font-size="22">WebRTC to the browser</text>
+<text x="129" y="119" font-size="19" fill="#bfd5e4">Video and live overlays</text>
+</g>
+<g transform="translate(617 210)">
+<rect width="431" height="195" rx="18" fill="#171a35" stroke="#4d4587" stroke-width="2"/>
+<g stroke="#b199ff" stroke-width="3" fill="#201d40">
+<rect x="27" y="67" width="61" height="74" rx="6" transform="rotate(-9 57 105)"/>
+<rect x="39" y="58" width="65" height="78" rx="6"/>
+<path d="M50 104L63 91L73 99L83 87L94 103M52 118H90" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<circle cx="60" cy="77" r="6" fill="#d7ccff"/>
+<text x="129" y="44" font-weight="bold" font-size="27" fill="#c8b6ff">Incident review</text>
+<g font-size="20"><text x="129" y="80">Sampled JPEGs → adapter</text><text x="129" y="110">Bun engine → Python worker</text></g>
+<path d="M129 130H401" stroke="#514773"/>
+<text x="129" y="163" font-size="19" fill="#d5d9f5">Relay saves events and images</text>
+</g></g></svg>

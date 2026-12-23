@@ -1,16 +1,14 @@
-# Sightline
+# Eight engineering decisions behind Sightline
 
-**Backend engineering for self-hosted video analytics**
+[Product](../README.md) · [Architecture](architecture/system.md) · [Experiments](benchmarks/README.md) · [Release priorities](architecture/roadmap.md)
 
 A warehouse supervisor sees a safety alert. Which camera captured it, what did the detector see, and can the next shift retrieve the same evidence? Sightline connects live video, computer vision and incident history so an operator can answer those questions.
 
 ![Simulated receiving bay with a worker scanning a carton](../application/app/public/marketing/shots/receiving-bay.jpg)
 
-### My role
+## How to read the cases
 
-I worked across the backend, from the Go camera node and relay to the TypeScript job distributor, Python inference workers, database, server APIs and deployment tooling. Frontend development and browser-side API integration were outside my role.
-
-**Stack** · Go, TypeScript, Bun, Python, FastAPI, SQLite, FFmpeg, WebRTC and Docker Compose.
+Implementation descriptions follow the linked source. Statements marked **Recorded intent** come from code comments or tests. **Design assessment** explains an alternative and its trade-offs inferred during the review. A measured outcome is reported only where a fixture or experiment supports it. The source snapshot does not preserve a sequence of historical performance baselines.
 
 ### The engineering decision
 
@@ -28,12 +26,12 @@ From `application/relay`, run `go test -v ../../docs/verification/relay_flow_tes
 
 > **Project context** · Sightline adapts an existing platform credited to Hexmon Technology. The [repository notices](../application/app/public/notices.html) list the changes and licenses. The illustration is AI-generated.
 
-## From an RTSP camera to a reviewable alert
+## 1. Adapt a camera connection for two consumers
 
-One camera connection serves two purposes. A viewer can watch the live stream while the analysis path samples frames at its own cadence.
+A camera can supply two consumers with different requirements. A viewer can watch the live stream while the analysis path samples frames at its own cadence.
 
 ```mermaid
-flowchart LR
+flowchart TD
     A[RTSP camera] --> B[Go node]
     B -->|WebSocket| C[Go relay]
     C -->|WebRTC| D[Live viewer]
@@ -45,6 +43,12 @@ flowchart LR
     C --> H[SQLite and snapshots]
     H --> I[Review API]
 ```
+
+### Preserve a byte stream over a message transport
+
+**Recorded intent.** A media library wants a normal TCP endpoint. The node already has an outbound WebSocket carrying control messages for multiple services. [Message encoding](../application/node/protocol.go#L219) uses CBOR. The relay opens a loopback port for a bridge, relays traffic in both directions and [retries short writes](../application/relay/bridge_tcp_proxy.go#L148). If forwarding stalls for five seconds, [the node connection handler](../application/relay/node_conn.go#L239) closes that bridge to avoid corrupting the stream.
+
+**Design assessment.** A dedicated camera-facing media gateway could handle termination and transcoding. The in-process bridge instead works with the relay's existing registry and access paths. Sharing a producer can avoid another source connection when codecs match. H.265 conversion can require a second bridge and CPU time. A slow bridge can delay traffic on a shared connection. The [short-write tests](../application/relay/bridge_tcp_proxy_test.go) cover partial and zero-progress writes. [URL tests](../application/relay/sources/rtsp_test.go) cover escaping and invalid paths. No transcoding savings or browser compatibility percentage was measured.
 
 ### Follow one frame
 
@@ -60,7 +64,11 @@ The relay avoids copying a JPEG into every control message. An adapter can skip 
 
 Sources · [Node transport](../application/node/ws_conn.go) · [TCP bridge](../application/relay/bridge_tcp_proxy.go) · [WebRTC](../application/relay/webrtc.go) · [Extractor](../application/relay/cv/frame_extractor.go) · [Adapter](../engine/src/relay_worker_adapter.ts) · [Job handler](../engine/src/handle_ws_message.ts)
 
-## What if a worker disconnects?
+## 2. Route work through a changing worker pool
+
+A detector needs one replica to process each assigned batch, while another detector may independently need the same camera. [The relay](../application/relay/cv/worker_registry.go#L412) holds a read lock while selecting a target per worker group and advances an atomic pool counter. Pool membership changes trigger extractor reconciliation. [The engine](../engine/index.ts#L52) separately rotates among registered Python workers of the requested type.
+
+**Design assessment.** Broadcasting to every replica duplicates inference. Choosing by queue depth could reflect heterogeneous GPUs, but needs fresh load signals. Round-robin balances dispatch count for comparable replicas. It provides no completion guarantee and can split process-local tracking state.
 
 In the [relay experiment](verification/relay_flow_test.go), two clients register for the same protective equipment detector. One disconnects between rounds. The test checks where new work goes and queries the database for the exact event IDs expected.
 
@@ -91,9 +99,15 @@ go test -count=10 -timeout=90s -v ../../docs/verification/relay_flow_test.go
 
 Sources · [Experiment](verification/relay_flow_test.go) · [Worker registry](../application/relay/cv/worker_registry.go) · [Frame storage](../application/relay/cv/storage.go) · [Event writes](../application/relay/database.go)
 
-## How much video reaches inference?
+The test measures new assignments after removal. In a separate simulated disconnect during an active job, the engine's [timeout path](../engine/index.ts#L90) removed the callback without releasing the file. The [adapter watchdog](../engine/src/relay_worker_adapter.ts#L248) can retry independently. Completing an attempt and completing a logical job are separate responsibilities.
+
+## 3. Spend inference time on recent frames
 
 The camera rate, relay batch size and adapter selection limit all affect coverage. Counting frames at the camera alone can overstate how often the model sees an image.
+
+**Recorded intent.** The [adapter](../engine/src/relay_worker_adapter.ts#L858) prefers recent images and skips full in-flight slots for detection work. Sending IDs first avoids downloading unselected frames.
+
+**Design assessment.** Processing every frame in FIFO order preserves coverage only while workers keep up. An unbounded backlog can show an old observation as if it were current. The selected strategy sacrifices temporal coverage to control backlog. For a full ten-frame batch with one selected image, the [selection logic](../engine/src/relay_worker_adapter.ts#L858) picks the last frame. The [batch parser tests](../application/relay/cv/frame_extractor_test.go) cover video payload framing. Real detector coverage still requires labeled clips.
 
 ### A capacity calculation
 
@@ -121,7 +135,7 @@ At 60 accepted frames per second, 120 seconds of unexpired frames would hold 7,2
 
 Sources · [Camera rate](../application/relay/camera_table.go) · [Relay](../application/relay/relay.go) · [Batching](../application/relay/cv/frame_extractor.go) · [Adapter limits](../engine/src/relay_worker_adapter.ts) · [Engine scheduler](../engine/index.ts) · [Compose](../docker-compose.yml)
 
-## Which person does an alert belong to?
+## 4. Associate protective equipment with the right person
 
 The Python worker runs a YOLO detector for people and personal protective equipment (PPE). When two workers stand close together, a label near one person's head can fall inside both expanded boxes.
 
@@ -144,13 +158,15 @@ With person association enabled, the fallback can retain up to two strong missin
 
 ### Why worker placement matters
 
-When tracking is available, ByteTrack keeps state per camera inside a Python process. Sending successive frames to different replicas can fragment a track. Before scaling out, I would replay one continuous walk and compare track changes with round-robin routing and with a fixed worker per camera.
+When tracking is available, ByteTrack keeps state per camera inside a Python process. Sending successive frames to different replicas can fragment a track. Before scaling out, replay one continuous walk and compare track changes with round-robin routing and with a fixed worker per camera.
+
+**Design assessment.** Intersection-over-union alone can penalize a tiny helmet inside a large person box. Testing containment addresses the scale mismatch, but the nearest center can belong to a different person. The nested scan compares at most people × equipment candidates per image. The [tracker](../engine/py/tracker.py) uses a different operation, matching tracked results to detections by overlap. Test empty, overlapping, boundary and occlusion cases separately. The [PPE regression fixture](../engine/py/test/test_worker_ppe_regression.py) covers image annotation. The worked example is not a measured accuracy improvement.
 
 > **Review rule** · Keep the source frame available to the operator. A nearby box can associate gear with the wrong person during overlap. Evaluate assignment errors separately from missed detections, especially in crowded aisles.
 
 Sources · [PPE association](../engine/py/worker_ppe.py#L619) · [Fallback](../engine/py/worker_ppe.py#L1294) · [Tracking](../engine/py/tracker.py) · [Demo image provenance](demo-images.md)
 
-## From a detection to a searchable record
+## 5. Separate live overlays from saved alerts
 
 A browser can display a bounding box while a camera is live. Later investigation depends on which records survived filtering, reached storage and still point to available snapshots.
 
@@ -162,20 +178,44 @@ A browser can display a bounding box while a camera is live. Later investigation
 | Event | The worker registry filters metadata and queues qualifying records for `agent_events`. | The event ID, agent, timestamp, structured result and available evidence references. |
 | Sighting | The timeline associates person observations with camera, event and track identifiers. | A sequence of observations that a reviewer can correct, merge or split. |
 
-### Avoid duplicate sightings on replay
+**Recorded intent.** [Persistence rules](../application/relay/cv/worker_registry.go#L279) avoid filling history with ordinary boxes. [Browser delivery](../application/relay/relay.go#L413) has separate rules. The replay yielded 40 responses and 8 stored events by design. [Filter tests](../application/relay/cv/worker_registry_persist_test.go) and [broadcast tests](../application/relay/event_filters_test.go) exercise the two decisions.
+
+**Design assessment.** Writing every result synchronously would link SQLite delays to live message reception. A bounded asynchronous channel isolates short pauses but can overflow. The [held-writer test](verification/pressure_test.go) reproduced 43 dropped writes out of 300 under an intentional stall. A recoverable event log would require idempotent consumers, finite disk budgets and acknowledgments. The existing code still needs that delivery contract.
+
+## 6. Rebuild a timeline without multiplying sightings
 
 With stable identifiers, a sighting key combines event, global person and track. Reprocessing `evt7:person4:2` updates the existing sighting. A different track can produce another row from the same image. If the event ID is absent, the fallback uses a timestamp. Replays with different timestamps can then diverge.
 
-### How the query API selects an answer
+A [unique index](../application/relay/database.go#L571) and [conditional upsert](../application/relay/timeline.go#L68) retain useful nonempty fields and stronger confidence on key collisions. A second index orders sightings by global identity and time. [Tests](../application/relay/timeline_test.go) exercise duplicate ingestion, corrections and migration of older layouts.
+
+**Design assessment.** Simply appending observations makes backfill cheap to implement but can inflate visit counts. Rebuilding from scratch risks losing review state. Keyed updates require stable identifiers and additional index maintenance. They cover sightings, not exactly-once delivery of raw events. On 20,000 synthetic rows, the [same ordered ID lookup](benchmarks/README.md#timeline-lookup) took 30.3 µs with the existing index and 1,136.7 µs with a forced scan. Time order remains sensitive to when inference results reach the relay.
+
+## 7. Answer event and document questions differently
 
 - **“What happened at the dock yesterday?”** The relay interprets date, time zone and camera filters. For event questions it builds a deterministic answer from matching timeline evidence or event records. A model outage need not interrupt this path.
 - **“What does the loading procedure require?”** For document or mixed questions, the knowledge store combines available full-text, vector and lexical rankings by reciprocal rank. A running language service can use the retrieved context. The relay can fall back to a deterministic response.
+
+**Recorded intent.** The [query handler](../application/relay/query_http.go#L421) separates deterministic event answers from knowledge synthesis. An unavailable reranker falls back to the ranked list. [Routing tests](../application/relay/query_http_test.go) cover dates, cameras, intent and weak answer handling.
+
+**Design assessment.** Asking a language model to compute every time window makes filtering harder to verify. Keyword-only lookup can miss paraphrases. [Rank fusion](../application/relay/rag_kb.go#L495) adds search signals without assuming their raw scales match. The [four-question fixture](../application/relay/testdata/rag_eval_smoke.json) retrieved the expected evidence across three runs. It exercises deterministic answers, not generated prose. Ambiguous scope and incomplete evidence still require review.
 
 > **Evidence boundary** · The query handler limits context to 10 event records and 30 timeline moments. An answer is a summary of selected evidence. For a complete incident count, query the underlying records using explicit filters.
 
 Sources · [Event filters](../application/relay/cv/worker_registry.go) · [Timeline keys](../application/relay/timeline.go#L150) · [Query routing](../application/relay/query_http.go#L421) · [Knowledge retrieval](../application/relay/rag_kb.go)
 
-## Keeping backend contracts stable
+### Example query request
+
+```http
+POST /query HTTP/1.1
+Content-Type: application/json
+
+{"question":"What happened at the dock?","date":"2026-12-22",
+ "timezone":"Asia/Kolkata","include_timeline":true}
+```
+
+This example shows the [request fields](../application/relay/query_http.go#L22). Send a bearer token with real requests. The response includes `answer`, `confidence` and `relevant_events`. Depending on the request, it may also include `timeline_evidence`, `sources` and a `trace_id` for debugging.
+
+## 8. Keep saved worker assignments usable after a rename
 
 Changing a worker's name can silently stop inference. A saved agent can still appear in the database while its worker ID points to a pool with no active connection. The migration needs to work both when a user reads an agent and when the relay rebuilds its in-memory routing table.
 
@@ -190,25 +230,17 @@ The relay normalizes recognized older worker IDs on read. It maps the former obj
 | Adapter to engine | `worker_type` and `job_id` | Picks an inference implementation and correlates its response. |
 | Relay to review API | `event_id` and `snapshot_path` | Lets an investigator follow a stored event to available evidence. |
 
-The seven-case compatibility test reads agents individually, lists the workspace and rebuilds the registry from SQLite. It also checks that the camera still has all its assignments. A match in only the list endpoint would leave a startup routing failure undetected.
+The seven-case compatibility test reads agents individually, lists the workspace and rebuilds the registry from SQLite. It also checks that the camera still has all its assignments. Checking only the list endpoint would miss a startup routing failure.
 
-### Example server request
+**Recorded intent.** [The mapping](../application/relay/agent_table.go#L53) explicitly limits rewrites to known names. A separate [migration test](../application/relay/legacy_face_agent_migration_test.go) checks how older face-only assignments merge into person detection.
 
-```http
-POST /query HTTP/1.1
-Content-Type: application/json
+**Design assessment.** A bulk database rewrite would simplify later reads but couples the upgrade to a successful migration. On-read compatibility preserves existing rows and adds responsibility to every loader. The test covers seven mappings. It cannot guarantee that old external adapters register under the new ID. Update adapters and verify pool membership as part of the release.
 
-{"question":"What happened at the dock?","date":"2026-12-22",
- "timezone":"Asia/Kolkata","include_timeline":true}
-```
-
-This example omits authentication details. The response includes `answer`, `confidence` and `relevant_events`. Depending on the request, it may also include `timeline_evidence`, `sources` and a `trace_id` for debugging.
-
-Sources · [ID mapping](../application/relay/agent_table.go) · [Registry load](../application/relay/agent_registry.go) · [Seven cases](../application/relay/worker_namespace_test.go) · [API types](../application/relay/query_http.go#L22)
+Sources · [ID mapping](../application/relay/agent_table.go) · [Registry load](../application/relay/agent_registry.go) · [Seven cases](../application/relay/worker_namespace_test.go)
 
 ## Deployment and failure handling
 
-The Compose configuration separates the core services from optional inference. This lets a team verify camera connectivity and backend health before scheduling GPU work.
+The Compose configuration separates core services from optional inference. Use the [deployment guide](../DOCKER_COMPOSE_GUIDE.md) for prerequisites and the current state of container integration. Endpoint readiness alone cannot confirm camera or model availability.
 
 ### Service boundaries
 
@@ -245,7 +277,7 @@ The checks ran on macOS ARM64 on 23 December 2026 with Go 1.24.13, Bun 1.3.5 and
 | Bun engine | 16 passed | Adapter metadata, job options and parsing |
 | Python query worker | 6 passed | Warm-up, answer cleanup and fallback behavior |
 | Relay experiment | 10 of 10 | Disconnect, JPEG content and stored event IDs |
-| Packaging | Passed | Dashboard and engine builds, both Compose configs |
+| Packaging | Passed | Dashboard and engine built, both Compose files parsed |
 
 ### Run the core checks
 
@@ -257,9 +289,9 @@ The checks ran on macOS ARM64 on 23 December 2026 with Go 1.24.13, Bun 1.3.5 and
   -p 'test_worker_query_llm_regression.py')
 ```
 
-The Python check used a minimal FastAPI environment. The command uses the repository environment. See the [setup guide](../README.md) for dependencies.
+The Python check used a minimal FastAPI environment. The command uses the repository environment. See the [test matrix](benchmarks/README.md#test-matrix) for the minimal environment.
 
-### What I would measure next
+### Next measurements
 
 - **Latency.** Carry capture time into event records. Report median and p95 time to a stored alert alongside input drops by camera, detector and batch size.
 - **Detection quality.** Replay labeled clips across lighting and crowd conditions. Count missed incidents, false alerts per camera-hour and equipment assignment errors.

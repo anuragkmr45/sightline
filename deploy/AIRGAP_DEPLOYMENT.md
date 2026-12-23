@@ -1,6 +1,6 @@
 # Sightline Airgapped 2-Machine Cluster Deployment Guide
 
-> Deploy Sightline on two airgapped machines with GPU acceleration, Docker Swarm clustering, and fault tolerance.
+> **Design proposal.** This two-machine plan includes prerequisite changes, sample configuration and planned failover drills. The current [integration guide](../DOCKER_COMPOSE_GUIDE.md#container-integration) describes the verified scope. Check each dependency and network assumption before attempting an isolated deployment.
 
 ---
 
@@ -531,10 +531,10 @@ docker node ls
 docker node ls --format "{{.Hostname}}"
 
 # Machine 1 (manager): label for placement constraints
-docker node update --label-add role=manager --label-add gpu=true <machine1-hostname>
+docker node update --label-add role=manager --label-add gpu=true "${MACHINE1_HOSTNAME:?set the test node hostname first}"
 
 # Machine 2 (worker):
-docker node update --label-add role=worker --label-add gpu=true <machine2-hostname>
+docker node update --label-add role=worker --label-add gpu=true "${MACHINE2_HOSTNAME:?set the test node hostname first}"
 ```
 
 ### 7.6 Create Overlay Networks
@@ -1280,7 +1280,7 @@ docker service logs sightline_worker-objdet 2>&1 | grep -iE "yolov8|loaded|error
 
 ```bash
 # Drain Machine 2 to simulate failure
-docker node update --availability drain <machine2-hostname>
+docker node update --availability drain "${MACHINE2_HOSTNAME:?set the test node hostname first}"
 
 # Wait 30 seconds, verify services
 docker service ls
@@ -1291,7 +1291,7 @@ docker service ls
 docker service logs sightline_relay --tail 20
 
 # Restore Machine 2
-docker node update --availability active <machine2-hostname>
+docker node update --availability active "${MACHINE2_HOSTNAME:?set the test node hostname first}"
 
 # Verify workers restart
 watch docker service ps sightline_worker-vlm
@@ -1359,10 +1359,9 @@ When deploying a new version:
 
 ### 11.5 Log Management
 
-Swarm services log to Docker's logging driver. To prevent disk filling:
+Configure log rotation in `/etc/docker/daemon.json` to bound local log storage. Merge the following settings with the existing daemon configuration.
 
-```bash
-# /etc/docker/daemon.json — add log rotation
+```json
 {
   "log-driver": "json-file",
   "log-opts": {

@@ -1,0 +1,178 @@
+{
+  "source": "448f25be80f8b5db3ef5350442d6318b452b7e0c",
+  "date": "2026-12-23",
+  "platform": "Apple M4, 10 logical CPUs, 16 GiB RAM, macOS 26.5.2 arm64",
+  "go": "1.24.13",
+  "timeline": [
+    {
+      "scan_ids": {
+        "samples": 100,
+        "p50_ns": 1119375,
+        "p95_ns": 1153375
+      },
+      "indexed_ids": {
+        "samples": 100,
+        "p50_ns": 30000,
+        "p95_ns": 35042
+      },
+      "relay_full": {
+        "samples": 100,
+        "p50_ns": 153375,
+        "p95_ns": 173125
+      }
+    },
+    {
+      "scan_ids": {
+        "samples": 100,
+        "p50_ns": 1136708,
+        "p95_ns": 1151042
+      },
+      "indexed_ids": {
+        "samples": 100,
+        "p50_ns": 30333,
+        "p95_ns": 32583
+      },
+      "relay_full": {
+        "samples": 100,
+        "p50_ns": 153125,
+        "p95_ns": 161041
+      }
+    },
+    {
+      "scan_ids": {
+        "samples": 100,
+        "p50_ns": 1143125,
+        "p95_ns": 1179792
+      },
+      "indexed_ids": {
+        "samples": 100,
+        "p50_ns": 30292,
+        "p95_ns": 32958
+      },
+      "relay_full": {
+        "samples": 100,
+        "p50_ns": 152875,
+        "p95_ns": 163083
+      }
+    }
+  ],
+  "plans": [
+    "SCAN person_sightings | USE TEMP B-TREE FOR ORDER BY",
+    "SEARCH person_sightings USING INDEX idx_person_sightings_global_created (global_person_id=?)"
+  ],
+  "replay": [
+    {
+      "jpeg_fetches": 40,
+      "results": 40,
+      "stored": 8,
+      "failed": 0,
+      "dropped": 0
+    },
+    {
+      "jpeg_fetches": 40,
+      "results": 40,
+      "stored": 8,
+      "failed": 0,
+      "dropped": 0
+    },
+    {
+      "jpeg_fetches": 40,
+      "results": 40,
+      "stored": 8,
+      "failed": 0,
+      "dropped": 0
+    },
+    {
+      "jpeg_fetches": 40,
+      "results": 40,
+      "stored": 8,
+      "failed": 0,
+      "dropped": 0
+    },
+    {
+      "jpeg_fetches": 40,
+      "results": 40,
+      "stored": 8,
+      "failed": 0,
+      "dropped": 0
+    },
+    {
+      "jpeg_fetches": 40,
+      "results": 40,
+      "stored": 8,
+      "failed": 0,
+      "dropped": 0
+    },
+    {
+      "jpeg_fetches": 40,
+      "results": 40,
+      "stored": 8,
+      "failed": 0,
+      "dropped": 0
+    },
+    {
+      "jpeg_fetches": 40,
+      "results": 40,
+      "stored": 8,
+      "failed": 0,
+      "dropped": 0
+    },
+    {
+      "jpeg_fetches": 40,
+      "results": 40,
+      "stored": 8,
+      "failed": 0,
+      "dropped": 0
+    },
+    {
+      "jpeg_fetches": 40,
+      "results": 40,
+      "stored": 8,
+      "failed": 0,
+      "dropped": 0
+    }
+  ],
+  "pressure": [
+    {
+      "received": 300,
+      "stored": 257,
+      "dropped": 43,
+      "errors": 0
+    },
+    {
+      "received": 300,
+      "stored": 257,
+      "dropped": 43,
+      "errors": 0
+    },
+    {
+      "received": 300,
+      "stored": 257,
+      "dropped": 43,
+      "errors": 0
+    }
+  ],
+  "retrieval": [
+    {
+      "cases": 4.0,
+      "recall_at_10": 1.0,
+      "mrr": 1.0
+    },
+    {
+      "cases": 4.0,
+      "recall_at_10": 1.0,
+      "mrr": 1.0
+    },
+    {
+      "cases": 4.0,
+      "recall_at_10": 1.0,
+      "mrr": 1.0
+    }
+  ],
+  "tests": {
+    "node": 26,
+    "relay": 150,
+    "bun": 16,
+    "query_worker": 6
+  }
+}

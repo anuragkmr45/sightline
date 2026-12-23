@@ -6,10 +6,10 @@ Browser clients connect to the relay via WebSocket to receive real-time agent ev
 
 ## Connection
 
-Clients connect via WebSocket:
+Use the browser API listener for [WebSocket registration](../relay/http_api.go#L35). The default development address is shown below.
 
 ```
-ws://relay:9020/client/connect
+ws://localhost:8020/client/connect
 ```
 
 ## Registration
@@ -22,7 +22,7 @@ After connecting, the client must register by sending a JWT token.
 {
   "type": "register",
   "data": {
-    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+    "token": "<session token>"
   }
 }
 ```
@@ -114,7 +114,7 @@ Or request by service:
 
 ### Agent Event
 
-When a worker emits an agent event, the relay forwards it to browser clients who own that agent.
+The [relay broadcast loop](../relay/client_events.go#L495) sends events to registered clients in the shared workspace. The two generated message IDs below identify the live notification. For a durable reference, verify the corresponding stored record.
 
 ```json
 {
@@ -138,10 +138,9 @@ When a worker emits an agent event, the relay forwards it to browser clients who
 }
 ```
 
-**Filtering:**
+### Overlay event
 
-- Only events for agents owned by the authenticated user are sent
-- Events are broadcast to all connected clients for that user
+An `agent_overlay_event` carries transient display data with `metadata.realtime_only` set. Slow client buffers can drop notifications. Reload stored history after reconnecting.
 
 ## Heartbeat
 
@@ -158,7 +157,7 @@ The relay sends periodic ping messages (every 30 seconds) to keep the connection
 ## Security
 
 - **Authentication:** JWT token validated on registration
-- **Authorization:** Only events for user's agents are sent
+- **Scope** · Registered clients share live events. See [access boundaries](../../docs/architecture/security-and-reliability.md).
 - **Token refresh:** Client should reconnect with new token before expiry
 - **Origin validation:** TODO - Add CORS origin checking for production
 
@@ -167,7 +166,7 @@ The relay sends periodic ping messages (every 30 seconds) to keep the connection
 All messages follow the same structure:
 
 ```typescript
-{
+interface RelayMessage {
   type: string;           // Message type identifier
   id?: string;            // Optional message UUID
   created_at?: string;    // Optional ISO 8601 timestamp

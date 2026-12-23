@@ -1,10 +1,10 @@
 # Sightline inference engine
 
-The [Sightline](../README.md) engine routes camera frames to Python workers for object detection and vision-language tasks. Bun runs the WebSocket server and the relay adapter. Workers can run on a separate GPU host.
+The [Sightline](../README.md) engine routes camera frames to Python workers for object detection and vision-language tasks. Bun runs the WebSocket server and the relay adapter. For the simplest setup run the engine, adapter and workers on the same host. Remote workers require accessible frame and snapshot paths. See the [integration requirements](../DOCKER_COMPOSE_GUIDE.md#container-integration).
 
 ## Install
 
-Install [Bun](https://bun.sh), Python 3.12 and [uv](https://github.com/astral-sh/uv). Use an NVIDIA GPU with CUDA for real-time inference.
+Install [Bun](https://bun.sh), Python 3.12 and [uv](https://github.com/astral-sh/uv). Check accelerator support for the selected worker. Measure throughput on your target hardware before choosing an input rate.
 
 From the repository root, install the server dependencies and start the engine.
 
@@ -30,10 +30,10 @@ WORKER_TYPE=vlm uv run --env-file ../.env python -m worker_vlm
 
 ## Connect to the Sightline relay
 
-Run the adapter from `engine/` with the relay running. For a local relay and a remote engine at `192.168.1.100`, use
+Run the adapter from `engine/` with the relay running. For a local relay and engine, run the following command.
 
 ```bash
-ENGINE_WS_URL=ws://192.168.1.100:5000/ws WORKER_ID=sightline/vlm bun run adapter
+ENGINE_WS_URL=ws://127.0.0.1:5000/ws WORKER_ID=sightline/vlm bun run adapter
 ```
 
 The worker ID must match the agent in the dashboard. The adapter defaults to `ws://localhost:9020/worker/connect` and `http://localhost:9020`. Set `RELAY_WS_URL` and `RELAY_HTTP_BASE` to use another relay.

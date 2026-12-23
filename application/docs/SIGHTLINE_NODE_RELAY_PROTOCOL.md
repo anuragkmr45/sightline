@@ -1,5 +1,7 @@
 # Sightline Node-Relay Protocol v1
 
+> **Protocol background.** The structures below illustrate the messages. For the current wire encoding, see [CBOR messages](../node/protocol.go) and [framing tests](../node/tests/conn_test.go).
+
 ## Overview
 
 Sightline nodes use WebSockets to bridge local services to the relay.
@@ -57,9 +59,9 @@ A logical data channel that represents one TCP connection:
 
 A target service that the Node can reach within its private network:
 
-```json
+```jsonc
 {
-  "addr": "192.168.1.100", // Private IP address
+  "addr": "192.0.2.10", // Documentation address
   "port": 554 // TCP port number
 }
 ```
@@ -122,7 +124,7 @@ Sent when user completes authorization in the dashboard. Contains the token the 
 
 Sent after successful registration to confirm the node is connected and authorized.
 
-```json
+```jsonc
 {
   "msg_id": "msg-004",
   "control": {
@@ -186,7 +188,7 @@ The relay maintains node authorization state in a database:
 
 ### REGISTER (Node → Relay)
 
-```json
+```jsonc
 {
   "msg_id": "msg-001",
   "control": {
@@ -266,7 +268,9 @@ The ACK message has its own unique `msg_id`, and the `ack_msg_id` field contains
 
 ### DATA (Bidirectional)
 
-```json
+The CBOR payload contains bytes. This schematic shows the field shape.
+
+```text
 {
   "msg_id": "msg-005",
   "data": {
