@@ -34,10 +34,16 @@ export type Client = {
 }
 
 
-export type JobMap = Map<string, { cont: (result: Record<string, any>) => void; timeout?: NodeJS.Timeout }>;
-const job_map = new Map() as JobMap;
+type JobMap = Map<string, {
+    worker: Client;
+    requester?: Client;
+    requestId: string;
+    cont: (result: Record<string, unknown>) => void;
+    timeout: NodeJS.Timeout;
+}>;
+const job_map: JobMap = new Map();
 const clients = new Map<ServerWebSocket<unknown>, Client>();
-const ws_handler = createWsMessageHandler(() => clients, () => job_map);
+const ws_handler = createWsMessageHandler(() => clients);
 const workerRoundRobin = new Map<string, number>();
 
 const MAX_JOB_WAIT_MS = 5 * 60 * 1000; // 5 minutes
@@ -58,47 +64,60 @@ function selectWorker(worker_type: string): Client | undefined {
     return worker;
 }
 
-function completeJob(job_id: string, result: Record<string, any>) {
-    const job = job_map.get(job_id);
-    if (!job) return;
-    if (job.timeout) clearTimeout(job.timeout);
-    job_map.delete(job_id);
-    job.cont(result);
+export function completeJob(id: string, result: Record<string, unknown>, sender?: Client) {
+    const job = job_map.get(id);
+    if (!job || (sender && job.worker !== sender)) return;
+    job_map.delete(id);
+    clearTimeout(job.timeout);
+    const queue = job.worker.worker_config?.gathered;
+    const index = queue?.findIndex(input => input.id === id) ?? -1;
+    if (index >= 0) queue?.splice(index, 1);
+    job.cont({ ...result, id: job.requestId });
+}
+
+function interrupt(id: string, error: string) {
+    completeJob(id, { error, interrupted: true });
+}
+
+function disconnect(client: Client) {
+    if (client.worker_config) {
+        clearTimeout(client.worker_config.send_timeout);
+        client.worker_config.gathered = [];
+    }
+    for (const [id, job] of job_map) {
+        if (job.worker === client) interrupt(id, "Inference worker disconnected");
+        else if (job.requester === client) interrupt(id, "Requester disconnected");
+    }
 }
 
 export function sendJob(job: Record<string, any>, worker_type: string, opts?: {
+    requester?: Client;
+    timeoutMs?: number;
     cont: (result: Record<string, any>) => void;
 }) {
-    // Only generate ID if job doesn't have one already
-    if (!job.id) {
-        job.id = crypto.randomUUID();
-    }
+    // Workers echo an attempt ID. Request IDs may be reused across connections or retries.
+    const requestId = job.id || crypto.randomUUID();
+    const id = crypto.randomUUID();
+    job = { ...job, id };
     job.timestamp = Date.now(); // Add timestamp for tracking latest jobs
 
     const worker = selectWorker(worker_type);
     if (!worker) {
         if (opts?.cont) {
             opts.cont({
-                id: job.id,
+                id: requestId,
                 error: `No worker available for worker_type=${worker_type}`,
                 worker_type,
             });
         }
         return false;
     }
-
-    if (opts?.cont) {
-        const timeout = setTimeout(() => {
-            logger.warn({
-                worker_type,
-                job
-            }, `Job timed out after ${MAX_JOB_WAIT_MS / 1000} seconds without response`);
-            job_map.delete(job.id);
-        }, MAX_JOB_WAIT_MS);
-        job_map.set(job.id, {
-            cont: opts.cont,
-            timeout
-        });
+    if (opts) {
+        const limit = opts.timeoutMs;
+        const wait = typeof limit === "number" && Number.isFinite(limit) && limit > 0
+            ? Math.min(limit, MAX_JOB_WAIT_MS) : MAX_JOB_WAIT_MS;
+        const timeout = setTimeout(() => interrupt(id, "Inference timed out"), wait);
+        job_map.set(id, { worker, requester: opts.requester, requestId, cont: opts.cont, timeout });
     }
 
     worker.worker_config!.gathered.push(job);
@@ -130,23 +149,17 @@ export function sendJob(job: Record<string, any>, worker_type: string, opts?: {
 }
 
 export function workerFlush(c: Client) {
-    // // This function might be called from timeout, so check everything
-    if (!c.ws || c.ws.readyState !== WebSocket.OPEN) return;
-    if (!c.worker_config) return;
-    
-    const inputs = structuredClone(c.worker_config.gathered);
-    c.worker_config.gathered = []
-    
-    const msg = encode({
-        inputs
-    })
-    // logger.info({
-    //     event: 'worker_flush',
-    //     c_id: c.id,
-    //     worker_type: c.worker_config.worker_type,
-    //     length: inputs.length,
-    // }, "Sending job batch to worker");
-    c.ws.send(msg);
+    const config = c.worker_config;
+    if (!config || !config.gathered.length) return;
+    const inputs = config.gathered;
+    config.gathered = [];
+    try {
+        // Bun returns -1 for backpressure (queued), 0 for a dropped message.
+        if (c.ws.readyState === WebSocket.OPEN && c.ws.send(encode({ inputs })) !== 0) return;
+    } catch (error) {
+        logger.warn({ error, worker: c.id }, "Failed to dispatch inference batch");
+    }
+    for (const input of inputs) interrupt(input.id, "Inference dispatch failed");
 }
 
 
@@ -356,7 +369,9 @@ Bun.serve({
             }
         },
         close(ws) {
+            const client = clients.get(ws);
             clients.delete(ws);
+            if (client) disconnect(client);
         }
     }, // handlers
 });

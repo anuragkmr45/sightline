@@ -2,7 +2,7 @@ import { file, type ServerWebSocket } from "bun";
 import { decode, encode } from "cbor-x";
 import fs from 'fs';
 import path from 'path';
-import { ENGINE_VERSION, sendJob, type Client, type JobMap } from "..";
+import { completeJob, ENGINE_VERSION, sendJob, type Client } from "..";
 import { ensureDirExists, FRAMES_DIR, TEMP_DIR } from "../appdir";
 import type { EngineToServer, WorkerRequest, WorkerResponse, Resource } from "../engine";
 import { logger } from "../logger";
@@ -14,11 +14,10 @@ const blacklist_servers_ip = new Set<string>();
 
 async function handle_register(props: {
     decoded: RegistrationMessage,
-    job_map: JobMap,
     client: Client,
     ws: ServerWebSocket<unknown>,
 }) {
-    const { decoded, client, ws, job_map } = props;
+    const { decoded, client, ws } = props;
     if (decoded.type === "i_am_worker") {
         if (!decoded.worker_config || !decoded.worker_config.worker_type) {
             console.error("Invalid worker_config from worker.", decoded);
@@ -79,11 +78,10 @@ async function handle_register(props: {
 
 async function handle__workerMessage(props: {
     decoded: WorkerToEngine,
-    job_map: JobMap,
     client: Client,
     ws: ServerWebSocket<unknown>,
 }) {
-    const { decoded, client, ws, job_map } = props;
+    const { decoded, client, ws } = props;
 
     if (decoded.type === "worker_output") {
         if (!client.worker_config) {
@@ -97,21 +95,13 @@ async function handle__workerMessage(props: {
         if (!outputs || !Array.isArray(outputs)) return;
 
         for (const output of outputs) {
-            const job = job_map.get(output.id);
-            if (!job) {
-                logger.error("No job found for worker output ID:", output.id);
-                continue;
-            }
-            if (job.timeout) clearTimeout(job.timeout);
-            job.cont(output);
-            job_map.delete(output.id);
+            completeJob(output.id, output, client);
         }
         return;
     }
 }
 async function handle__serverMessage(props: {
     decoded: WorkerRequest,
-    job_map: JobMap,
     client: Client,
     ws: ServerWebSocket<unknown>,
 }) {
@@ -157,6 +147,7 @@ async function handle__serverMessage(props: {
             // Create job for processing frame
             const FRAMES_DIR_TENANT = FRAMES_DIR(tenant_id);
             await ensureDirExists(FRAMES_DIR_TENANT);
+            if (ws.readyState !== WebSocket.OPEN) return;
             // This ensures unique filenames even if frames arrive quickly, for proper cleanup
             const nonce = crypto.randomUUID();
 
@@ -316,36 +307,19 @@ async function handle__serverMessage(props: {
             for (const job of decoded.jobs) {
                 // Resolve ResourceRefs in job.input to actual file paths/content
                 const resolvedInput = resolveResourceRefs(job.input);
-
-                // Pass resolved input to worker, preserving job_id for tracking
-                const job_data = {
-                    id: job.job_id, // Preserve the job_id from the request
-                    ...resolvedInput,
-                };
-
-                sendJob(job_data, job.worker_type, {
-                    async cont(output) {
-                        const msg: EngineToServer = {
-                            type: "worker_response",
-                            output,
-                            job_id: job.job_id,
-                        }
-
-                        const encoded = encode(msg);
-                        client.ws.send(encoded);
-                        
-                        // Cleanup: find and unref all resources used in this job's input
-                        const collectResourceIds = (obj: any): string[] => {
-                            if (!obj) return [];
-                            if (obj.__type === 'resource-ref') return [obj.id];
-                            if (Array.isArray(obj)) return obj.flatMap(collectResourceIds);
-                            if (typeof obj === 'object') return Object.values(obj).flatMap(collectResourceIds);
-                            return [];
-                        };
-                        
-                        const resourceIds = collectResourceIds(job.input);
-                        for (const resourceId of resourceIds) {
-                            unref(resourceId);
+                const resourceIds = collectResourceIds(job.input);
+                sendJob({ ...resolvedInput, id: job.job_id }, job.worker_type, {
+                    requester: client,
+                    timeoutMs: job.timeout_ms,
+                    cont(output) {
+                        try {
+                            if (ws.readyState !== WebSocket.OPEN) return;
+                            const msg: EngineToServer = { type: "worker_response", output, job_id: job.job_id };
+                            ws.send(encode(msg));
+                        } catch (error) {
+                            logger.warn({ error, job_id: job.job_id }, "Failed to return inference result");
+                        } finally {
+                            for (const id of resourceIds) unref(id);
                         }
                     }
                 });
@@ -362,10 +336,9 @@ async function handle__serverMessage(props: {
 }
 
 
-export function createWsMessageHandler(clients$: () => Map<ServerWebSocket<unknown>, Client>, job_map$: () => JobMap) {
+export function createWsMessageHandler(clients$: () => Map<ServerWebSocket<unknown>, Client>) {
     return async function handleWsMessage(ws: ServerWebSocket<unknown>, message: string | Buffer<ArrayBuffer>) {
         const clients = clients$();
-        const job_map = job_map$();
 
         let decoded: EngineReceivedMessage
         try {
@@ -378,17 +351,17 @@ export function createWsMessageHandler(clients$: () => Map<ServerWebSocket<unkno
         if (!client) return;
 
         if (decoded.type === "i_am_worker" || decoded.type === "i_am_server") {
-            await handle_register({ decoded, job_map, client, ws });
+            await handle_register({ decoded, client, ws });
             return;
         }
 
         if (client.worker_config) {
-            await handle__workerMessage({ decoded: decoded as any, job_map, client, ws });
+            await handle__workerMessage({ decoded: decoded as any, client, ws });
             return;
         }
 
         if (client.server_config) {
-            await handle__serverMessage({ decoded: decoded as any, job_map, client, ws });
+            await handle__serverMessage({ decoded: decoded as any, client, ws });
             return;
         }
         // === Worker outputs ===
