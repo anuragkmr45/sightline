@@ -49,7 +49,8 @@ const MAX_FRAMES_PER_JOB = Number(process.env.MAX_FRAMES_PER_JOB ?? "1");
 const MAX_IN_FLIGHT = Number(process.env.MAX_IN_FLIGHT ?? "4");
 const MAX_QUEUE_SIZE = Number(process.env.MAX_QUEUE_SIZE ?? (IS_BBOX_WORKER ? "4" : "48"));
 const IN_FLIGHT_TIMEOUT_MS = Number(process.env.IN_FLIGHT_TIMEOUT_MS ?? (IS_BBOX_WORKER ? "15000" : "60000"));
-const MAX_JOB_RETRIES = Number(process.env.MAX_JOB_RETRIES ?? "1");
+const retryLimit = Number(process.env.MAX_JOB_RETRIES ?? "1");
+const MAX_JOB_RETRIES = Number.isSafeInteger(retryLimit) && retryLimit >= 0 ? retryLimit : 1;
 const WORKER_UNAVAILABLE_BACKOFF_MS = Number(process.env.WORKER_UNAVAILABLE_BACKOFF_MS ?? "2000");
 const ADAPTER_VERBOSE = process.env.ADAPTER_VERBOSE === "1";
 const IS_CUSTOM_DETECTION_WORKER = WORKER_ID.toLowerCase().startsWith("sightline/custom_detection/");
@@ -81,11 +82,15 @@ type PendingJob = {
 
 const pendingJobs = new Map<string, PendingJob>();
 
-const inFlight = new Set<string>();
-const inFlightPayloads = new Map<string, any>();
-const inFlightSentAt = new Map<string, number>();
+type Payload = {
+  type: string;
+  jobs: { job_id: string; worker_type: string; input: object }[];
+  resources: Resource[];
+};
+type QueuedJob = { job_id: string; payload: Payload };
+const inFlight = new Map<string, { attempt: string; payload: Payload; sentAt: number }>();
 const jobRetries = new Map<string, number>();
-const jobQueue: Array<{ job_id: string; payload: any }> = [];
+const jobQueue: QueuedJob[] = [];
 const workerUnavailableUntil = new Map<string, number>();
 const latestBatchSeqByAgent = new Map<string, number>();
 let batchSeqCounter = 0;
@@ -175,20 +180,31 @@ async function uploadSnapshot(snapshotPath: string): Promise<string | null> {
   }
 }
 
-function requeueInFlightJobs() {
-  if (inFlightPayloads.size === 0) return;
+function failJob(job_id: string, reason: string) {
+  const ctx = pendingJobs.get(job_id);
+  pendingJobs.delete(job_id);
+  const retries = jobRetries.get(job_id) ?? 0;
+  jobRetries.delete(job_id);
+  if (ctx) err("Inference job failed", { job_id, service_id: ctx.service_id, agent_id: ctx.agent_id, retries, reason });
+}
 
-  const toRetry: Array<{ job_id: string; payload: any }> = [];
-  for (const [job_id, payload] of inFlightPayloads.entries()) {
-    toRetry.push({ job_id, payload });
-    inFlight.delete(job_id);
-    inFlightSentAt.delete(job_id);
+function recoverJob(job_id: string, reason: string) {
+  const active = inFlight.get(job_id);
+  if (!active) return;
+  inFlight.delete(job_id);
+  const retries = jobRetries.get(job_id) ?? 0;
+  if (retries >= MAX_JOB_RETRIES) {
+    failJob(job_id, reason);
+    return;
   }
-  inFlightPayloads.clear();
+  jobRetries.set(job_id, retries + 1);
+  jobQueue.unshift({ job_id, payload: active.payload });
+  warn("Retrying interrupted inference", { job_id, reason, retry: retries + 1 });
+}
 
-  while (toRetry.length) jobQueue.unshift(toRetry.pop()!);
+function requeueInFlightJobs() {
+  for (const id of Array.from(inFlight.keys()).reverse()) recoverJob(id, "Engine disconnected");
   trimQueueToLimit(MAX_QUEUE_SIZE);
-  log("re-queued in-flight jobs after engine disconnect", { count: jobQueue.length });
 }
 
 function dropQueuedJobsForService(serviceID: string, agentID?: string) {
@@ -204,8 +220,7 @@ function dropQueuedJobsForService(serviceID: string, agentID?: string) {
       !inFlight.has(qjId)
     ) {
       jobQueue.splice(i, 1);
-      pendingJobs.delete(qjId);
-      jobRetries.delete(qjId);
+      failJob(qjId, "Superseded by a newer frame");
       dropped++;
     }
   }
@@ -223,7 +238,7 @@ function servicePressure(serviceID: string) {
     const ctx = pendingJobs.get(entry.job_id);
     if (ctx?.service_id === serviceID) queued++;
   }
-  for (const job_id of inFlight) {
+  for (const job_id of inFlight.keys()) {
     const ctx = pendingJobs.get(job_id);
     if (ctx?.service_id === serviceID) inFlightByService++;
   }
@@ -238,57 +253,17 @@ function trimQueueToLimit(limit: number) {
   while (jobQueue.length > limit) {
     const dropped = jobQueue.shift();
     if (!dropped) break;
-    pendingJobs.delete(dropped.job_id);
-    inFlightPayloads.delete(dropped.job_id);
-    inFlightSentAt.delete(dropped.job_id);
-    jobRetries.delete(dropped.job_id);
+    failJob(dropped.job_id, "Inference queue full");
   }
 }
 
 function checkInFlightTimeouts() {
-  if (inFlight.size === 0) return;
   const now = Date.now();
-  let recovered = 0;
-
-  for (const job_id of Array.from(inFlight)) {
-    const sentAt = inFlightSentAt.get(job_id) ?? now;
-    if (now-sentAt < IN_FLIGHT_TIMEOUT_MS) continue;
-
-    const payload = inFlightPayloads.get(job_id);
-    const ctx = pendingJobs.get(job_id);
-
-    inFlight.delete(job_id);
-    inFlightPayloads.delete(job_id);
-    inFlightSentAt.delete(job_id);
-
-    const retries = (jobRetries.get(job_id) ?? 0) + 1;
-    if (payload && ctx && retries <= MAX_JOB_RETRIES) {
-      jobRetries.set(job_id, retries);
-      jobQueue.unshift({ job_id, payload });
-      recovered++;
-      warn("Timed-out in-flight job requeued", {
-        job_id,
-        retries,
-        service_id: ctx.service_id,
-        queue: jobQueue.length,
-      });
-      continue;
-    }
-
-    pendingJobs.delete(job_id);
-    jobRetries.delete(job_id);
-    recovered++;
-    warn("Timed-out in-flight job dropped", {
-      job_id,
-      service_id: ctx?.service_id,
-      retries: retries - 1,
-    });
+  for (const [id, active] of inFlight) {
+    if (now - active.sentAt >= IN_FLIGHT_TIMEOUT_MS) recoverJob(id, "Inference timed out");
   }
-
-  if (recovered > 0) {
-    trimQueueToLimit(MAX_QUEUE_SIZE);
-    pumpQueue();
-  }
+  trimQueueToLimit(MAX_QUEUE_SIZE);
+  if (jobQueue.length) pumpQueue();
 }
 
 function ensureEngineConnection() {
@@ -298,10 +273,12 @@ function ensureEngineConnection() {
   engineReady = false;
   engineConnecting = true;
 
-  engineWs = new WebSocket(ENGINE_WS_URL);
-  (engineWs as any).binaryType = "arraybuffer";
+  const socket = new WebSocket(ENGINE_WS_URL);
+  engineWs = socket;
+  socket.binaryType = "arraybuffer";
 
-  engineWs.onopen = () => {
+  socket.onopen = () => {
+    if (engineWs !== socket) return;
     engineConnecting = false;
     log("Connected to engine", ENGINE_WS_URL);
 
@@ -320,7 +297,8 @@ function ensureEngineConnection() {
     pumpQueue();
   };
 
-  engineWs.onmessage = (ev) => {
+  socket.onmessage = (ev) => {
+    if (engineWs !== socket) return;
     try {
       const bin =
         ev.data instanceof ArrayBuffer
@@ -368,7 +346,8 @@ function ensureEngineConnection() {
     err("Engine websocket error", e);
   };
 
-  engineWs.onclose = (ev: any) => {
+  socket.onclose = (ev) => {
+    if (engineWs !== socket) return;
     engineReady = false;
     engineConnecting = false;
 
@@ -1026,7 +1005,7 @@ async function handleFrameBatch(msg: RelayMessage) {
   }
 }
 
-function enqueueJob(job_id: string, payload: any) {
+function enqueueJob(job_id: string, payload: Payload) {
   if (jobQueue.length >= MAX_QUEUE_SIZE) {
     trimQueueToLimit(MAX_QUEUE_SIZE - 1);
   }
@@ -1043,32 +1022,45 @@ function pumpQueue() {
 
   while (inFlight.size < MAX_IN_FLIGHT && jobQueue.length > 0) {
     const next = jobQueue.shift()!;
-    inFlight.add(next.job_id);
-    inFlightPayloads.set(next.job_id, next.payload);
-    inFlightSentAt.set(next.job_id, Date.now());
+    const attempt = uuid();
+    inFlight.set(next.job_id, { attempt, payload: next.payload, sentAt: Date.now() });
 
     try {
       debug("dispatching job to engine", { job_id: next.job_id, queue: jobQueue.length, in_flight: inFlight.size });
-      engineWs.send(encode(next.payload));
+      engineWs.send(encode({
+        ...next.payload,
+        jobs: next.payload.jobs.map(job => ({ ...job, job_id: attempt, timeout_ms: IN_FLIGHT_TIMEOUT_MS })),
+      }));
     } catch (e) {
       err("Failed to send job to engine", e);
-      inFlight.delete(next.job_id);
-      inFlightPayloads.delete(next.job_id);
-      inFlightSentAt.delete(next.job_id);
+      recoverJob(next.job_id, "Engine send failed");
     }
   }
 }
 
 async function handleEngineWorkerResponse(msg: EngineToServer) {
-  const job_id = msg.job_id;
-
-  // Extract frame bytes before clearing in-flight state for optional snapshot upload.
-  const storedPayload = inFlightPayloads.get(job_id);
-  const storedResources: Resource[] = storedPayload?.resources ?? [];
-
+  // Only the live attempt can claim the logical job, before any async event processing.
+  const match = Array.from(inFlight).find(([, active]) => active.attempt === msg.job_id);
+  if (!match) return;
+  const [job_id, active] = match;
+  if (msg.output?.interrupted === true) {
+    recoverJob(job_id, String(msg.output.error ?? "Inference interrupted"));
+    trimQueueToLimit(MAX_QUEUE_SIZE);
+    pumpQueue();
+    return;
+  }
+  const error = msg.output?.error;
+  if (typeof error === "string" && jobRetries.has(job_id)) {
+    if (error.includes("No worker available for worker_type")) {
+      workerUnavailableUntil.set(ENGINE_WORKER_TYPE, Date.now() + WORKER_UNAVAILABLE_BACKOFF_MS);
+    }
+    inFlight.delete(job_id);
+    failJob(job_id, error);
+    pumpQueue();
+    return;
+  }
+  const storedResources = active.payload.resources;
   inFlight.delete(job_id);
-  inFlightPayloads.delete(job_id);
-  inFlightSentAt.delete(job_id);
   jobRetries.delete(job_id);
 
   const ctx = pendingJobs.get(job_id);

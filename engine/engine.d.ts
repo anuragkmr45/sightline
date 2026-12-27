@@ -11,6 +11,7 @@ export type ResourceRef = {
 
 export type WorkerType = string;
 export type RemoteJob = {
+    timeout_ms?: number,
     job_id: string,
     worker_type: WorkerType,
     // An object, where leaf values are either ResourceRef or primitive types
