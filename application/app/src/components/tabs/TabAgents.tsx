@@ -813,8 +813,8 @@ export default function TabAgents() {
             </div>
             <div class="text-[10px] text-neu-400 bg-neu-900/75 border border-neu-800/80 rounded-lg px-2.5 py-2">
               <div class="font-semibold text-neu-200">Pipeline Health</div>
-              <div>Persist fail {systemRuntimeMetrics().event_persist.failure} · dropped {systemRuntimeMetrics().event_persist.dropped}</div>
-              <div>Persist ok {systemRuntimeMetrics().event_persist.success}</div>
+              <div>Alert history {systemRuntimeMetrics().event_persist.available === false ? "unavailable · " : ""}pending {systemRuntimeMetrics().event_persist.pending ?? 0}</div>
+              <div>Saved {systemRuntimeMetrics().event_persist.success} · failed attempts {systemRuntimeMetrics().event_persist.failure} · rejected {systemRuntimeMetrics().event_persist.dropped}</div>
               <div>Snapshot fail {systemRuntimeMetrics().snapshot_upload.failure} · ID avg {systemRuntimeMetrics().identity_resolve.avg_latency_ms.toFixed(1)}ms</div>
               <div class="text-neu-600">Cumulative since relay start.</div>
             </div>

@@ -472,12 +472,16 @@ func (r *ClientEventRegistry) BroadcastAgentEvent(agentID string, data map[strin
 	}
 
 	// Build message
+	eventID, _ := metadata["event_id"].(string)
+	if eventID == "" {
+		eventID = uuid.New().String()
+	}
 	message := map[string]interface{}{
 		"type":       "agent_event",
-		"id":         uuid.New().String(),
+		"id":         eventID,
 		"created_at": createdAt.Format(time.RFC3339),
 		"data": map[string]interface{}{
-			"id":          uuid.New().String(),
+			"id":          eventID,
 			"agent_id":    agentID,
 			"agent_name":  agentName,
 			"service_ids": serviceIDs,

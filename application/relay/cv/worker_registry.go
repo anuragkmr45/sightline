@@ -1,7 +1,9 @@
 package cv
 
 import (
+	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -89,20 +91,20 @@ type CVWorkerRegistry struct {
 	mu         sync.RWMutex
 	poolHookMu sync.RWMutex
 
+	ingressMu       sync.Mutex
+	ingressConns    map[*websocket.Conn]struct{}
+	ingressStopping chan struct{}
+	ingressDone     chan struct{}
+	lateAlertClose  sync.Once
+
 	eventBus       *CVEventBus
 	storageManager *StorageManager
 	agentRegistry  AgentRegistry
 	upgrader       websocket.Upgrader
-	db             AgentEventStorage
+	alertOutbox    *AlertOutbox
 	poolChangeHook func()
 
-	// dbWriteChan serializes DB event writes off the receive-loop goroutine.
-	// Capacity 256 absorbs short bursts; drops on overflow (non-critical data).
-	dbWriteChan chan dbWriteRequest
-
-	dbPersistSuccess atomic.Uint64
-	dbPersistFailure atomic.Uint64
-	dbQueueDropped   atomic.Uint64
+	dbQueueDropped atomic.Uint64
 }
 
 type WorkerRuntimeStats struct {
@@ -112,24 +114,11 @@ type WorkerRuntimeStats struct {
 }
 
 type PersistRuntimeStats struct {
-	Success uint64 `json:"success"`
-	Failure uint64 `json:"failure"`
-	Dropped uint64 `json:"dropped"`
-}
-
-// AgentEventStorage interface for persisting agent events
-type AgentEventStorage interface {
-	StoreAgentEvent(agentID string, data map[string]interface{}, metadata map[string]interface{}, createdAt time.Time) error
-}
-
-// dbWriteRequest is queued by the receive loop and drained by a single
-// background goroutine so that DB writes never block message processing.
-type dbWriteRequest struct {
-	db        AgentEventStorage
-	agentID   string
-	data      map[string]interface{}
-	metadata  map[string]interface{}
-	createdAt time.Time
+	Success   uint64 `json:"success"`
+	Failure   uint64 `json:"failure"`
+	Dropped   uint64 `json:"dropped"`
+	Pending   uint64 `json:"pending"`
+	Available bool   `json:"available"`
 }
 
 // WebSocket message envelope
@@ -145,37 +134,24 @@ type RegisterMessage struct {
 // NewCVWorkerRegistry creates a new worker registry.
 func NewCVWorkerRegistry(eventBus *CVEventBus, storageManager *StorageManager) *CVWorkerRegistry {
 	registry := &CVWorkerRegistry{
-		pools:          make(map[string]*workerPool),
-		connWorker:     make(map[string]*CVWorker),
-		workerKeys:     make(map[string]string),
-		eventBus:       eventBus,
-		storageManager: storageManager,
-		dbWriteChan:    make(chan dbWriteRequest, 256),
+		pools:           make(map[string]*workerPool),
+		connWorker:      make(map[string]*CVWorker),
+		workerKeys:      make(map[string]string),
+		ingressConns:    make(map[*websocket.Conn]struct{}),
+		ingressStopping: make(chan struct{}),
+		ingressDone:     make(chan struct{}),
+		eventBus:        eventBus,
+		storageManager:  storageManager,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
 	}
-
-	go registry.dbWriter()
 
 	eventBus.OnFrameBatchEvent(func(event *FrameBatchEvent) {
 		registry.BroadcastFrameBatchEvent(event, time.Now())
 	})
 
 	return registry
-}
-
-// dbWriter drains dbWriteChan and persists events sequentially in a dedicated
-// goroutine, keeping the worker receive loop free for real-time processing.
-func (r *CVWorkerRegistry) dbWriter() {
-	for req := range r.dbWriteChan {
-		if err := req.db.StoreAgentEvent(req.agentID, req.data, req.metadata, req.createdAt); err != nil {
-			r.dbPersistFailure.Add(1)
-			log.Printf("[CVWorkerRegistry] Failed to store event: %v", err)
-		} else {
-			r.dbPersistSuccess.Add(1)
-		}
-	}
 }
 
 // generateWorkerKey generates a 256-bit random auth key.
@@ -359,10 +335,41 @@ func (r *CVWorkerRegistry) SetAgentRegistry(ar AgentRegistry) {
 	r.agentRegistry = ar
 }
 
-func (r *CVWorkerRegistry) SetDatabase(db AgentEventStorage) {
+func (r *CVWorkerRegistry) SetAlertOutbox(outbox *AlertOutbox) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.db = db
+	r.alertOutbox = outbox
+}
+
+func (r *CVWorkerRegistry) getAlertOutbox() *AlertOutbox {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.alertOutbox
+}
+
+func (r *CVWorkerRegistry) DrainAlerts(ctx context.Context) error {
+	if outbox := r.getAlertOutbox(); outbox != nil {
+		return outbox.Close(ctx)
+	}
+	return nil
+}
+
+// ShutdownAlerts stops worker reads before sealing the durable alert queue.
+func (r *CVWorkerRegistry) ShutdownAlerts(ctx context.Context) error {
+	r.stopWorkerIngress()
+	select {
+	case <-r.ingressDone:
+		return r.DrainAlerts(ctx)
+	case <-ctx.Done():
+		// Let any already-read event finish admission before closing the outbox.
+		r.lateAlertClose.Do(func() {
+			go func() {
+				<-r.ingressDone
+				_ = r.DrainAlerts(ctx)
+			}()
+		})
+		return fmt.Errorf("waiting for worker ingress to stop: %w", ctx.Err())
+	}
 }
 
 func (r *CVWorkerRegistry) SetPoolChangeHook(hook func()) {
@@ -488,31 +495,80 @@ func (r *CVWorkerRegistry) trySend(worker *CVWorker, data []byte, eventType stri
 
 // ── WebSocket handling ────────────────────────────────────────────────────────
 
+func (r *CVWorkerRegistry) stopWorkerIngress() {
+	r.ingressMu.Lock()
+	defer r.ingressMu.Unlock()
+	if r.workerIngressStopping() {
+		return
+	}
+	close(r.ingressStopping)
+	for conn := range r.ingressConns {
+		conn.Close()
+	}
+	if len(r.ingressConns) == 0 {
+		close(r.ingressDone)
+	}
+}
+
+func (r *CVWorkerRegistry) workerIngressStopping() bool {
+	select {
+	case <-r.ingressStopping:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *CVWorkerRegistry) trackWorkerIngress(conn *websocket.Conn) bool {
+	r.ingressMu.Lock()
+	defer r.ingressMu.Unlock()
+	if r.workerIngressStopping() {
+		return false
+	}
+	r.ingressConns[conn] = struct{}{}
+	return true
+}
+
+func (r *CVWorkerRegistry) untrackWorkerIngress(conn *websocket.Conn) {
+	r.ingressMu.Lock()
+	defer r.ingressMu.Unlock()
+	delete(r.ingressConns, conn)
+	if r.workerIngressStopping() && len(r.ingressConns) == 0 {
+		close(r.ingressDone)
+	}
+}
+
 // HandleWebSocket upgrades an HTTP request to a worker WebSocket connection.
 func (r *CVWorkerRegistry) HandleWebSocket(w http.ResponseWriter, req *http.Request) {
+	if r.workerIngressStopping() {
+		http.Error(w, "worker ingress is shutting down", http.StatusServiceUnavailable)
+		return
+	}
 	conn, err := r.upgrader.Upgrade(w, req, nil)
 	if err != nil {
 		log.Printf("[CVWorkerRegistry] Failed to upgrade connection: %v", err)
 		return
 	}
+	defer conn.Close()
+	if !r.trackWorkerIngress(conn) {
+		return
+	}
+	defer r.untrackWorkerIngress(conn)
 
 	// Expect a "register" message first
 	var msg WSMessage
 	if err := conn.ReadJSON(&msg); err != nil {
 		log.Printf("[CVWorkerRegistry] Failed to read registration: %v", err)
-		conn.Close()
 		return
 	}
 	if msg.Type != "register" {
 		log.Printf("[CVWorkerRegistry] Expected register, got %s", msg.Type)
-		conn.Close()
 		return
 	}
 
 	var regMsg RegisterMessage
 	if err := json.Unmarshal(msg.Data, &regMsg); err != nil || regMsg.WorkerID == "" {
 		log.Printf("[CVWorkerRegistry] Invalid register message")
-		conn.Close()
 		return
 	}
 
@@ -574,7 +630,7 @@ func (r *CVWorkerRegistry) sendLoop(worker *CVWorker) {
 func (r *CVWorkerRegistry) receiveLoop(worker *CVWorker) {
 	defer worker.Close()
 
-	for {
+	for !r.workerIngressStopping() {
 		var msg WSMessage
 		if err := worker.Conn.ReadJSON(&msg); err != nil {
 			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
@@ -600,16 +656,12 @@ func (r *CVWorkerRegistry) receiveLoop(worker *CVWorker) {
 			data, _ := eventData["data"].(map[string]interface{})
 			metadata, _ := eventData["metadata"].(map[string]interface{})
 			createdAt := time.Now()
-			eventID := uuid.New().String()
 
 			if metadata == nil {
 				metadata = map[string]interface{}{}
 			}
-			if existingID, ok := metadata["event_id"].(string); ok && strings.TrimSpace(existingID) != "" {
-				eventID = strings.TrimSpace(existingID)
-			} else {
-				metadata["event_id"] = eventID
-			}
+			eventID := workerEventID(worker.ID, eventData, metadata)
+			metadata["event_id"] = eventID
 			if _, ok := metadata["worker_id"]; !ok {
 				metadata["worker_id"] = worker.ID
 			}
@@ -624,29 +676,55 @@ func (r *CVWorkerRegistry) receiveLoop(worker *CVWorker) {
 			}
 			eventData["metadata"] = metadata
 
-			// Write to DB only for meaningful events (violations / VLM results).
-			// Uses the async channel so the receive loop is never blocked by SQLite.
-			if r.db != nil && agentID != "" && data != nil && shouldPersistEvent(metadata) {
-				req := dbWriteRequest{db: r.db, agentID: agentID, data: data, metadata: metadata, createdAt: createdAt}
-				select {
-				case r.dbWriteChan <- req:
-				default:
-					r.dbQueueDropped.Add(1)
-					log.Printf("[CVWorkerRegistry] DB write queue full, dropping event for agent %s", agentID)
-				}
-			}
-
-			r.eventBus.PublishWorkerEvent(&WorkerEvent{
-				EventID:   fmt.Sprintf("%s-%d", worker.ID, createdAt.UnixNano()),
+			event := &WorkerEvent{
+				EventID:   eventID,
 				WorkerID:  worker.ID,
 				CreatedAt: createdAt,
 				Data:      eventData,
-			})
+			}
+			if agentID != "" && data != nil && shouldPersistEvent(metadata) {
+				finish := func(accepted bool, err error) {
+					if err != nil {
+						r.dbQueueDropped.Add(1)
+						log.Printf("[CVWorkerRegistry] Alert %s could not be queued: %v", eventID, err)
+					}
+					event.SuppressAlert = !accepted
+					r.eventBus.PublishWorkerEvent(event)
+				}
+				outbox := r.getAlertOutbox()
+				if outbox == nil {
+					finish(false, fmt.Errorf("alert outbox is unavailable"))
+				} else if err := outbox.submit(alertRecord{ID: eventID, AgentID: agentID, Data: data, Metadata: metadata, CreatedAt: createdAt}, finish); err != nil {
+					finish(false, err)
+				}
+				continue
+			}
+			r.eventBus.PublishWorkerEvent(event)
 
 		default:
 			log.Printf("[CVWorkerRegistry] Unknown message type from worker %s: %s", worker.ID, msg.Type)
 		}
 	}
+}
+
+func workerEventID(workerID string, eventData, metadata map[string]interface{}) string {
+	if id, ok := metadata["event_id"].(string); ok && strings.TrimSpace(id) != "" {
+		return strings.TrimSpace(id)
+	}
+	if id, ok := eventData["event_id"].(string); ok && strings.TrimSpace(id) != "" {
+		return strings.TrimSpace(id)
+	}
+	jobID, _ := metadata["engine_job_id"].(string)
+	frameID, _ := eventData["frame_id"].(string)
+	agentID, _ := eventData["agent_id"].(string)
+	serviceID, _ := eventData["service_id"].(string)
+	if jobID == "" && frameID == "" {
+		return uuid.New().String()
+	}
+	// Use identity fields only. Result text and metadata may be enriched on a
+	// retry, but the same worker job/frame must still map to one history row.
+	payload, _ := json.Marshal([]string{workerID, agentID, serviceID, jobID, frameID})
+	return fmt.Sprintf("worker-%x", sha256.Sum256(payload))
 }
 
 // ── Pool management ───────────────────────────────────────────────────────────
@@ -842,9 +920,10 @@ func (r *CVWorkerRegistry) GetWorkerRuntimeStats() map[string]WorkerRuntimeStats
 }
 
 func (r *CVWorkerRegistry) GetPersistRuntimeStats() PersistRuntimeStats {
-	return PersistRuntimeStats{
-		Success: r.dbPersistSuccess.Load(),
-		Failure: r.dbPersistFailure.Load(),
-		Dropped: r.dbQueueDropped.Load(),
+	var stats PersistRuntimeStats
+	if outbox := r.getAlertOutbox(); outbox != nil {
+		stats = outbox.stats()
 	}
+	stats.Dropped = r.dbQueueDropped.Load()
+	return stats
 }

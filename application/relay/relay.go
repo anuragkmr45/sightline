@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -402,7 +403,11 @@ func (r *Relay) initializeCV() {
 	// Close the circular deps
 	r.cvWorkerRegistry.SetStorageManager(r.storageManager)
 	r.cvWorkerRegistry.SetAgentRegistry(r.agentRegistry)
-	r.cvWorkerRegistry.SetDatabase(r.db)
+	alertOutbox, err := cv.OpenAlertOutbox(filepath.Join(config.AppDir, "database", "alert-outbox.sqlite3"), r.db)
+	if err != nil {
+		log.Printf("[Relay] Alert storage unavailable: %v", err)
+	}
+	r.cvWorkerRegistry.SetAlertOutbox(alertOutbox)
 	r.cvWorkerRegistry.SetPoolChangeHook(func() {
 		r.syncAllFrameExtractors()
 	})
@@ -426,7 +431,7 @@ func (r *Relay) initializeCV() {
 			if !legacyModeEnabled() && shouldBroadcastOverlayEvent(metadata) {
 				r.clientEvents.BroadcastOverlayEvent(agentID, data, metadata, event.CreatedAt)
 			}
-			if !shouldBroadcastEvent(metadata) {
+			if event.SuppressAlert || !shouldBroadcastEvent(metadata) {
 				return
 			}
 			r.clientEvents.BroadcastAgentEvent(agentID, data, metadata, event.CreatedAt)
@@ -1158,6 +1163,15 @@ func (r *Relay) Shutdown() {
 		nc.Close()
 	}
 	r.nodesMu.Unlock()
+
+	if r.cvWorkerRegistry != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := r.cvWorkerRegistry.ShutdownAlerts(ctx); err != nil {
+			stats := r.cvWorkerRegistry.GetPersistRuntimeStats()
+			log.Printf("[Relay] Alert shutdown left %d pending for recovery: %v", stats.Pending, err)
+		}
+		cancel()
+	}
 
 	// Wait for relay-owned goroutines (extractor lifecycles, etc.)
 	r.wg.Wait()

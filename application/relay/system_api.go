@@ -246,11 +246,7 @@ func handleSystemWorkers(w http.ResponseWriter, r *http.Request, relay *Relay) {
 		"autoscaleMax": relay.processManager.AutoScaleMax(),
 		"llm":          llmStatus,
 		"metrics": map[string]interface{}{
-			"event_persist": map[string]uint64{
-				"success": persistStats.Success,
-				"failure": persistStats.Failure,
-				"dropped": persistStats.Dropped,
-			},
+			"event_persist":    persistStats,
 			"snapshot_upload":  snapshotStats,
 			"identity_resolve": identityStats,
 		},
