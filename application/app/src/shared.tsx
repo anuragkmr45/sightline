@@ -1125,6 +1125,8 @@ export interface LLMWorkerStatus {
 
 export interface SystemRuntimeMetrics {
   event_persist: {
+    pending?: number;
+    available?: boolean;
     success: number;
     failure: number;
     dropped: number;
@@ -1167,7 +1169,7 @@ export const [llmWorkerStatus, setLLMWorkerStatus] = createSignal<LLMWorkerStatu
   ready: false,
 });
 export const [systemRuntimeMetrics, setSystemRuntimeMetrics] = createSignal<SystemRuntimeMetrics>({
-  event_persist: { success: 0, failure: 0, dropped: 0 },
+  event_persist: { success: 0, failure: 0, dropped: 0, pending: 0 },
   snapshot_upload: { success: 0, failure: 0 },
   identity_resolve: { resolve_count: 0, avg_latency_ms: 0 },
 });

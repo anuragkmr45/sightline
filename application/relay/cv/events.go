@@ -40,10 +40,11 @@ type AgentEventInfo struct {
 
 // WorkerEvent represents an event emitted by a worker
 type WorkerEvent struct {
-	EventID   string                 `json:"event_id"`
-	WorkerID  string                 `json:"worker_id"`
-	CreatedAt time.Time              `json:"created_at"`
-	Data      map[string]interface{} `json:"data"` // Flexible event data (summary, metrics, alerts, etc.)
+	EventID       string                 `json:"event_id"`
+	WorkerID      string                 `json:"worker_id"`
+	CreatedAt     time.Time              `json:"created_at"`
+	Data          map[string]interface{} `json:"data"` // Flexible event data (summary, metrics, alerts, etc.)
+	SuppressAlert bool                   `json:"-"`
 }
 
 // CVEventBus manages event broadcasting and worker event collection

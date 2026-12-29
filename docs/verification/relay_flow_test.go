@@ -7,6 +7,7 @@ package verification_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -82,7 +83,14 @@ func TestRelayFlow(t *testing.T) {
 	store := cv.NewStorageManager("", workers)
 	workers.SetAgentRegistry(agents)
 	workers.SetStorageManager(store)
-	workers.SetDatabase(db)
+	outbox, err := cv.OpenAlertOutbox(filepath.Join(t.TempDir(), "alerts.db"), db)
+	check(t, err)
+	workers.SetAlertOutbox(outbox)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		check(t, workers.DrainAlerts(ctx))
+	}()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/worker/connect", workers.HandleWebSocket)
 	mux.HandleFunc("/worker/frames/", store.HandleFrameDownload)

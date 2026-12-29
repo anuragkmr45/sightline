@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -660,6 +661,16 @@ type PersonMoment struct {
 
 // StoreAgentEvent stores an agent event in the database
 func (db *Database) StoreAgentEvent(agentID string, data map[string]interface{}, metadata map[string]interface{}, createdAt time.Time) error {
+	return storeAgentEvent(db.execWrite, agentID, data, metadata, createdAt)
+}
+
+func (db *Database) StoreAgentEventContext(ctx context.Context, agentID string, data map[string]interface{}, metadata map[string]interface{}, createdAt time.Time) error {
+	return storeAgentEvent(func(query string, args ...interface{}) (sql.Result, error) {
+		return db.ExecContext(ctx, query, args...)
+	}, agentID, data, metadata, createdAt)
+}
+
+func storeAgentEvent(write func(string, ...interface{}) (sql.Result, error), agentID string, data map[string]interface{}, metadata map[string]interface{}, createdAt time.Time) error {
 	eventID := uuid.New().String()
 	if metadata != nil {
 		if id, ok := metadata["event_id"].(string); ok && strings.TrimSpace(id) != "" {
@@ -683,8 +694,8 @@ func (db *Database) StoreAgentEvent(agentID string, data map[string]interface{},
 		metadataJSON = sql.NullString{String: string(metadataBytes), Valid: true}
 	}
 
-	_, err = db.execWrite(
-		"INSERT INTO agent_events (id, agent_id, data, metadata, created_at) VALUES (?, ?, ?, ?, ?)",
+	_, err = write(
+		"INSERT INTO agent_events (id, agent_id, data, metadata, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
 		eventID, agentID, string(dataJSON), metadataJSON, createdAt,
 	)
 	if err != nil {
